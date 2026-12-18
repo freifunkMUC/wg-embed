@@ -48,7 +48,7 @@ jobs:
         docker run --rm --cap-add NET_ADMIN --device /dev/net/tun \
           -v "$PWD":/src -v "$(go env GOMODCACHE)":/go/pkg/mod -w /src \
           -e WGEMBED_TEST_NETADMIN=1 -e GOTOOLCHAIN=local \
-          golang:${{ matrix.go }}-bookworm \
+          golang:${{ matrix.go }}-trixie \
           go test -race -v ./...
 
   # The other platforms were only ever compiled here, never run - which is how
