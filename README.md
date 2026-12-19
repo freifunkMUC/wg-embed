@@ -71,5 +71,5 @@ container, as CI does:
 ```bash
 docker run --rm --cap-add NET_ADMIN --device /dev/net/tun \
   -v "$PWD":/src -w /src -e WGEMBED_TEST_NETADMIN=1 \
-  golang:1.27-bookworm go test -race ./...
+  golang:1.27-trixie go test -race ./...
 ```
