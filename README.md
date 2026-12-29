@@ -152,3 +152,9 @@ docker run --rm --cap-add NET_ADMIN --device /dev/net/tun \
   -v "$PWD":/src -w /src -e WGEMBED_TEST_NETADMIN=1 \
   golang:1.27-trixie go test -race ./...
 ```
+
+Without `WGEMBED_TEST_NETADMIN` those tests are skipped. With
+`WGEMBED_TEST_KERNEL` set as well, a test that asks for the kernel module fails
+when it gets the embedded implementation instead; without it, such a test
+quietly runs against the fallback on a host that has no module. CI sets both
+and fails when a test is skipped there.

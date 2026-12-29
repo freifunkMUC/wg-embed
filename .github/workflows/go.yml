@@ -43,13 +43,21 @@ jobs:
 
     # Creating network interfaces needs CAP_NET_ADMIN and /dev/net/tun. Run
     # those tests in a container that has both instead of as root on the runner.
+    # A test that is skipped here did not test anything anywhere: fail then,
+    # and when the kernel module is missing, instead of staying green.
     - name: Test interfaces
+      # bash with pipefail, so that a failing test is not hidden by tee
+      shell: bash
       run: |
         docker run --rm --cap-add NET_ADMIN --device /dev/net/tun \
           -v "$PWD":/src -v "$(go env GOMODCACHE)":/go/pkg/mod -w /src \
-          -e WGEMBED_TEST_NETADMIN=1 -e GOTOOLCHAIN=local \
+          -e WGEMBED_TEST_NETADMIN=1 -e WGEMBED_TEST_KERNEL=1 -e GOTOOLCHAIN=local \
           golang:${{ matrix.go }}-trixie \
-          go test -race -v ./...
+          go test -race -v ./... | tee interface-tests.log
+        if grep -e '^ *--- SKIP' interface-tests.log; then
+          echo "::error::tests were skipped in the interface test run"
+          exit 1
+        fi
 
   # The other platforms were only ever compiled here, never run - which is how
   # a constructor that handed back an unusable interface went unnoticed. These

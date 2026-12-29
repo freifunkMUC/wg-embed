@@ -4,6 +4,7 @@ package wgembed
 
 import (
 	"fmt"
+	"os"
 	"reflect"
 	"sort"
 	"strings"
@@ -28,12 +29,20 @@ func forEachImplementation(t *testing.T, test func(t *testing.T, allowKernel boo
 }
 
 // newTestInterface creates an interface that is closed when the test ends.
+//
+// A host without the kernel module gets the embedded implementation for
+// AllowKernelModule as well, and every test then passes without the kernel
+// code having run. WGEMBED_TEST_KERNEL says that the module has to be there.
 func newTestInterface(t *testing.T, opts Options) (WireGuardInterface, string) {
 	t.Helper()
 	opts.InterfaceName = testInterfaceName(t)
 	wg, err := NewWithOpts(opts)
 	if err != nil {
 		t.Fatalf("NewWithOpts: %v", err)
+	}
+	if _, isKernel := wg.(*kernelInterface); opts.AllowKernelModule && !isKernel && os.Getenv("WGEMBED_TEST_KERNEL") != "" {
+		_ = wg.Close()
+		t.Fatalf("asked for the kernel implementation and got %T", wg)
 	}
 	t.Cleanup(func() { _ = wg.Close() })
 	return wg, opts.InterfaceName
