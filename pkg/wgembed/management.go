@@ -8,17 +8,23 @@ import (
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
-// AddPeer adds a new peer to the interface.
+// AddPeer sets a peer: it adds the peer if the interface does not have it and
+// brings an existing one in line with the arguments. The allowed IPs are
+// replaced by addressCIDR as a whole, and so is the pre-shared key: an empty
+// presharedKey removes the key the peer has. Endpoint and keepalive of an
+// existing peer are left alone.
+//
 // The subnet sizes in addressCIDR should be /32 for IPv4 and /128 for IPv6,
 // as the whole subnet will be added to AllowedIPs for this device.
-// The presharedKey is optional and can be omitted with nil
 func (wg *commonInterface) AddPeer(publicKey string, presharedKey string, addressCIDR []string) error {
 	wgPublicKey, err := wgtypes.ParseKey(publicKey)
 	if err != nil {
 		return fmt.Errorf("bad public key %v: %w", publicKey, err)
 	}
 
-	var wgPresharedKey *wgtypes.Key
+	// The zero key is how WireGuard spells "no pre-shared key". Leaving the
+	// field unset instead would keep whatever key the peer has.
+	wgPresharedKey := &wgtypes.Key{}
 	if len(presharedKey) != 0 {
 		psk, err := wgtypes.ParseKey(presharedKey)
 		if err != nil {
