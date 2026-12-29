@@ -447,3 +447,115 @@ func TestLinkRoutesListsOnlyTheLink(t *testing.T) {
 		t.Errorf("linkRoutes = %v", routes)
 	}
 }
+
+// routeSyncs returns how often the interface has read all its peers to bring
+// the routes in line.
+func routeSyncs(t *testing.T, wg WireGuardInterface) int {
+	t.Helper()
+	var common *commonInterface
+	switch implementation := wg.(type) {
+	case *kernelInterface:
+		common = &implementation.commonInterface
+	case *userspaceInterface:
+		common = &implementation.commonInterface
+	default:
+		t.Fatalf("unexpected implementation %T", wg)
+	}
+	common.routesMu.Lock()
+	defer common.routesMu.Unlock()
+	return common.routeSyncs
+}
+
+// A sync reads every peer. One per change made adding n peers read n*n/2 of
+// them, although a peer inside the interface's own subnet needs no route and
+// cannot take one away. Only a change that can affect a route syncs.
+func TestManageRoutesSyncsOnlyWhenARouteCanChange(t *testing.T) {
+	forEachImplementation(t, func(t *testing.T, allowKernel bool) {
+		wg, name := newTestInterface(t, Options{AllowKernelModule: allowKernel, ManageRoutes: true})
+		loadTestConfig(t, wg, "10.123.0.1/24", "fd00:123::1/64")
+		afterLoad := routeSyncs(t, wg)
+
+		inside := make([]string, 0, 20)
+		for i := 0; i < 20; i++ {
+			peer := testKey(t).PublicKey().String()
+			inside = append(inside, peer)
+			if err := wg.AddPeer(peer, "", []string{fmt.Sprintf("10.123.0.%d/32", i+2), fmt.Sprintf("fd00:123::%x/128", i+2)}); err != nil {
+				t.Fatalf("AddPeer: %v", err)
+			}
+		}
+		if err := wg.RemovePeer(inside[0]); err != nil {
+			t.Fatalf("RemovePeer: %v", err)
+		}
+		if got := routeSyncs(t, wg) - afterLoad; got != 0 {
+			t.Errorf("%d syncs for 21 changes to peers inside the interface's subnets, want 0", got)
+		}
+
+		// a network behind a peer is a reason to sync, and so is every
+		// change while its route is there
+		routed := testKey(t).PublicKey().String()
+		if err := wg.AddPeer(routed, "", []string{"10.123.0.200/32", "192.168.77.0/24"}); err != nil {
+			t.Fatalf("AddPeer: %v", err)
+		}
+		if !routedNetworks(t, name)["192.168.77.0/24"] {
+			t.Fatal("the network behind the peer is not routed")
+		}
+		// the peer keeps its address and loses the network
+		if err := wg.AddPeer(routed, "", []string{"10.123.0.200/32"}); err != nil {
+			t.Fatalf("AddPeer: %v", err)
+		}
+		if routedNetworks(t, name)["192.168.77.0/24"] {
+			t.Error("the route outlived the allowed IP it was for")
+		}
+
+		// a peer that is removed takes its route with it
+		if err := wg.AddPeer(routed, "", []string{"192.168.78.0/24"}); err != nil {
+			t.Fatalf("AddPeer: %v", err)
+		}
+		if err := wg.RemovePeer(routed); err != nil {
+			t.Fatalf("RemovePeer: %v", err)
+		}
+		if routedNetworks(t, name)["192.168.78.0/24"] {
+			t.Error("the route outlived its peer")
+		}
+
+		// nothing is ours any more: back to no syncs
+		before := routeSyncs(t, wg)
+		if err := wg.AddPeer(inside[1], "", []string{"10.123.0.3/32"}); err != nil {
+			t.Fatalf("AddPeer: %v", err)
+		}
+		if got := routeSyncs(t, wg) - before; got != 0 {
+			t.Errorf("%d syncs for a peer inside the subnet after the last route was removed, want 0", got)
+		}
+	})
+}
+
+// A route that could not be added is tried again at the next change,
+// whatever that change is about.
+func TestManageRoutesTriesAgainAfterAFailure(t *testing.T) {
+	forEachImplementation(t, func(t *testing.T, allowKernel bool) {
+		wg, name := newTestInterface(t, Options{AllowKernelModule: allowKernel, ManageRoutes: true})
+		loadTestConfig(t, wg, "10.123.0.1/24")
+
+		link, err := netlink.LinkByName(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// no route can be added to a link that is down
+		if err := netlink.LinkSetDown(link); err != nil {
+			t.Fatal(err)
+		}
+		if err := wg.AddPeer(testKey(t).PublicKey().String(), "", []string{"192.168.77.0/24"}); err == nil {
+			t.Fatal("AddPeer reported no error although the route could not be added")
+		}
+		if err := netlink.LinkSetUp(link); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := wg.AddPeer(testKey(t).PublicKey().String(), "", []string{"10.123.0.2/32"}); err != nil {
+			t.Fatalf("AddPeer: %v", err)
+		}
+		if !routedNetworks(t, name)["192.168.77.0/24"] {
+			t.Error("the route that failed was not tried again at the next change")
+		}
+	})
+}

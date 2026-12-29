@@ -80,6 +80,10 @@ type commonInterface struct {
 	// routesElsewhere holds the networks another interface has a route for,
 	// so that this is said once and not on every sync.
 	routesElsewhere map[string]bool
+	// routesIncomplete says that the last sync did not get through, so the
+	// next change has to sync whatever it is about; routeSyncs counts them.
+	routesIncomplete bool
+	routeSyncs       int
 
 	closeOnce sync.Once
 	closeErr  error

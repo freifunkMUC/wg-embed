@@ -65,7 +65,7 @@ func (wg *commonInterface) AddPeer(publicKey string, presharedKey string, addres
 
 	// The peer may be allowed to use a network that is not the interface's
 	// own: without a route the kernel would never send anything there.
-	return wg.syncRoutes()
+	return wg.syncRoutesAfter(parsedAddresses)
 }
 
 func (wg *commonInterface) ListPeers() ([]wgtypes.Peer, error) {
@@ -95,7 +95,7 @@ func (wg *commonInterface) RemovePeer(publicKey string) error {
 	}
 
 	// Whatever was routed here for this peer alone goes with it.
-	return wg.syncRoutes()
+	return wg.syncRoutesAfter(nil)
 }
 
 func (wg *commonInterface) HasPeer(publicKey string) bool {

@@ -29,6 +29,10 @@ func (wg *commonInterface) syncRoutes() error {
 	wg.routesMu.Lock()
 	defer wg.routesMu.Unlock()
 
+	// until this pass got through, the next change has to try again
+	wg.routeSyncs++
+	wg.routesIncomplete = true
+
 	link, err := netlink.LinkByName(wg.Name())
 	if err != nil {
 		return fmt.Errorf("failed to find the wireguard interface: %w", err)
@@ -117,7 +121,55 @@ func (wg *commonInterface) syncRoutes() error {
 		delete(wg.routes, route)
 	}
 
+	wg.routesIncomplete = firstErr != nil
 	return firstErr
+}
+
+// syncRoutesAfter is syncRoutes after a change to one peer, which now has
+// these networks - none for a peer that was removed. A sync reads every peer
+// of the interface, so doing one per change makes adding many peers cost the
+// square of their number. Most changes cannot affect a route: as long as no
+// route is ours and none is waiting to be added, a peer whose networks the
+// interface's own addresses reach needs none, and one that is removed leaves
+// none behind.
+func (wg *commonInterface) syncRoutesAfter(networks []net.IPNet) error {
+	if !wg.manageRoutes {
+		return nil
+	}
+	if wg.routesUnaffected(networks) {
+		return nil
+	}
+	return wg.syncRoutes()
+}
+
+func (wg *commonInterface) routesUnaffected(networks []net.IPNet) bool {
+	wg.routesMu.Lock()
+	defer wg.routesMu.Unlock()
+
+	if wg.routesIncomplete || len(wg.routes) > 0 || len(wg.routesElsewhere) > 0 {
+		return false
+	}
+	if len(networks) == 0 {
+		return true
+	}
+
+	link, err := netlink.LinkByName(wg.Name())
+	if err != nil {
+		return false
+	}
+	addresses, err := interfaceAddresses(link)
+	if err != nil {
+		return false
+	}
+	prefixes := make([]netip.Prefix, 0, len(networks))
+	for _, network := range networks {
+		prefix, ok := prefixOf(network)
+		if !ok {
+			return false
+		}
+		prefixes = append(prefixes, prefix)
+	}
+	return len(routesFor(prefixes, addresses)) == 0
 }
 
 // linkRoutes returns the networks the main table routes to the link.
