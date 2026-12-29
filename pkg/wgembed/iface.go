@@ -20,13 +20,24 @@ var ErrInterfaceExists = errors.New("network interface already exists")
 // interface that would panic the moment they used it.
 var ErrUnsupportedPlatform = errors.New("wg-embed does not support this platform")
 
+// WireGuardInterface is what New and NewWithOpts return. Once LoadConfig has
+// returned, the other methods are safe to call from several goroutines.
 type WireGuardInterface interface {
+	// LoadConfig configures the interface, sets its addresses and brings it
+	// up. Call it once; when it fails, Close the interface.
 	LoadConfig(config *ConfigFile) error
+	// AddPeer adds a peer or brings an existing one in line with the
+	// arguments: the allowed IPs are replaced by addressCIDR, and an empty
+	// presharedKey removes the key the peer has.
 	AddPeer(publicKey string, presharedKey string, addressCIDR []string) error
 	ListPeers() ([]wgtypes.Peer, error)
+	// RemovePeer removes a peer. A peer the interface does not have is not
+	// an error.
 	RemovePeer(publicKey string) error
 	PublicKey() (string, error)
+	// Close removes the interface. Calling it again does nothing.
 	Close() error
+	// Ping reports whether the interface is there and answers.
 	Ping() error
 }
 
@@ -46,6 +57,9 @@ type Options struct {
 	// Only the routes it added itself are ever removed again, so a route set
 	// up by hand or by a lifecycle command stays. A default route is never
 	// added: on a server that would send its own traffic into the tunnel.
+	// That is 0.0.0.0/0 and ::/0 only - every other network is routed as it
+	// is allowed, however large, so allowed IPs that come from users need
+	// checking by the caller.
 	//
 	// Linux only; elsewhere it does nothing.
 	ManageRoutes bool
@@ -99,8 +113,11 @@ func (wg *commonInterface) LoadConfigFile(path string) error {
 	return wg.LoadConfig(config)
 }
 
-// LoadConfig takes the given wireguard config object
-// and configures the interface
+// LoadConfig takes the given wireguard config object and configures the
+// interface: key, port and peers, then the addresses, then it brings the
+// interface up and routes the networks of the peers. It is meant to be called
+// once - a second call fails on the addresses that are already set - and when
+// it fails, what it had done by then stays until Close.
 func (wg *commonInterface) LoadConfig(config *ConfigFile) error {
 	c, err := config.Config()
 	if err != nil {

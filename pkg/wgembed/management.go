@@ -68,6 +68,7 @@ func (wg *commonInterface) AddPeer(publicKey string, presharedKey string, addres
 	return wg.syncRoutesAfter(parsedAddresses)
 }
 
+// ListPeers returns the peers as the interface has them.
 func (wg *commonInterface) ListPeers() ([]wgtypes.Peer, error) {
 	device, err := wg.Device()
 	if err != nil {
@@ -76,6 +77,8 @@ func (wg *commonInterface) ListPeers() ([]wgtypes.Peer, error) {
 	return device.Peers, nil
 }
 
+// RemovePeer removes a peer. A peer the interface does not have is not an
+// error.
 func (wg *commonInterface) RemovePeer(publicKey string) error {
 	key, err := wgtypes.ParseKey(publicKey)
 	if err != nil {
@@ -98,6 +101,9 @@ func (wg *commonInterface) RemovePeer(publicKey string) error {
 	return wg.syncRoutesAfter(nil)
 }
 
+// HasPeer reports whether the interface has a peer with this key. It also
+// says false, and logs the reason, when the interface cannot be read: use
+// Peer to tell the two apart.
 func (wg *commonInterface) HasPeer(publicKey string) bool {
 	peers, err := wg.ListPeers()
 	if err != nil {
@@ -112,6 +118,7 @@ func (wg *commonInterface) HasPeer(publicKey string) bool {
 	return false
 }
 
+// Peer returns the peer with this key as the interface has it.
 func (wg *commonInterface) Peer(publicKey string) (*wgtypes.Peer, error) {
 	peers, err := wg.ListPeers()
 	if err != nil {
@@ -134,6 +141,7 @@ func (wg *commonInterface) PublicKey() (string, error) {
 	return device.PublicKey.String(), nil
 }
 
+// Port returns the port the interface listens on.
 func (wg *commonInterface) Port() (int, error) {
 	device, err := wg.Device()
 	if err != nil {

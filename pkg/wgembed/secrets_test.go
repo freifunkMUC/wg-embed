@@ -147,7 +147,6 @@ func TestNoFormatPrintsThePrivateKey(t *testing.T) {
 // wg-quick refuses to work with a config file others can read, because of the
 // private key in it. This one says so.
 func TestReadConfigWarnsAboutAReadableFile(t *testing.T) {
-	// a peer section is not optional: mapping the file fails without one
 	contents := "[Interface]\nPrivateKey = " + testKey(t).String() + "\nAddress = 10.44.0.1/24\n\n" +
 		"[Peer]\nPublicKey = " + testKey(t).PublicKey().String() + "\nAllowedIPs = 10.44.0.2/32\n"
 

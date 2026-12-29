@@ -13,6 +13,65 @@ outside this package. On Windows nothing is implemented: `New` and `NewWithOpts`
 return an error wrapping `ErrUnsupportedPlatform`, rather than an interface that
 would take the process down on first use.
 
+## Usage
+
+```go
+wg, err := wgembed.NewWithOpts(wgembed.Options{
+    InterfaceName:     "wg0",
+    AllowKernelModule: true, // falls back to the embedded implementation
+})
+if err != nil {
+    return err
+}
+defer wg.Close() // removes the interface again
+
+port := 51820
+if err := wg.LoadConfig(&wgembed.ConfigFile{
+    Interface: wgembed.IfaceConfig{
+        PrivateKey: privateKey,
+        Address:    []string{"10.44.0.1/24", "fd48:4c4:7aa9::1/64"},
+        ListenPort: &port,
+    },
+}); err != nil {
+    return err
+}
+
+// no pre-shared key; the peer may use these addresses
+if err := wg.AddPeer(peerPublicKey, "", []string{"10.44.0.2/32", "fd48:4c4:7aa9::2/128"}); err != nil {
+    return err
+}
+```
+
+`LoadConfig` configures the interface, gives it its addresses and brings it up.
+It is meant to be called once; when it fails, `Close` the interface. It fails
+when the listen port is in use, and when the MTU is below 1280 while the
+interface has an IPv6 address.
+
+`AddPeer` sets a peer: it adds it, or brings an existing one in line with the
+arguments. The allowed IPs are replaced as a whole, and an empty pre-shared key
+removes the key the peer has. An address that another peer has moves to this
+one, as WireGuard does it - keeping addresses unique is up to the caller. When
+`AddPeer` or `RemovePeer` return an error about a route, the peer itself was
+changed.
+
+The constructors return a `WireGuardInterface`. What they return has more
+methods than the interface names - `Port`, `Device`, `Peer`, `HasPeer`, `Name`,
+`SyncRoutes` - which are reached with a type assertion.
+
+`Close` removes the interface. With the kernel module the kernel needs time for
+every peer the interface still has, so closing one with thousands of peers can
+take longer than a short shutdown timeout allows.
+
+## Configuration files
+
+`ReadConfig` reads a `wg-quick` style file: `PrivateKey`, `Address`,
+`ListenPort`, `MTU` and `DNS` of the interface, and `PublicKey`, `AllowedIPs`
+and `Endpoint` of the peers. Names are taken in any case, `Address`, `DNS` and
+`AllowedIPs` may be repeated, and a file needs no peers. Everything else is
+ignored - `PresharedKey`, `PersistentKeepalive`, `Table`, `FwMark`, the lifecycle
+commands - and `DNS` is read but not applied. A port or an MTU that is no
+number or out of range is an error.
+
 ## Interface names
 
 `NewWithOpts` refuses a name that is already taken and returns an error wrapping
@@ -32,7 +91,8 @@ what `wg-quick` does with `Table = auto`.
 
 Set `ManageRoutes` in `Options` and wg-embed keeps those routes in line with the
 peers: it adds one for every allowed network the interface's addresses do not
-already reach, and removes it again with the peer.
+already reach, and removes it again with the peer. The routes go into the main
+table.
 
 ```go
 wg, err := wgembed.NewWithOpts(wgembed.Options{
@@ -45,10 +105,26 @@ wg, err := wgembed.NewWithOpts(wgembed.Options{
 Two things it deliberately does not do:
 
 - **It never removes a route it did not add.** One set up by hand, or from a
-  lifecycle command, stays - including when a peer wants the same network.
+  lifecycle command, stays - including when a peer wants the same network. A
+  network that is routed to another interface already stays there, and a
+  warning says that the peer will not be reached.
 - **It never adds a default route.** `wg-quick` does for a client that tunnels
   everything; on a server that would send its own traffic, the tunnel's own
-  packets included, into the tunnel.
+  packets included, into the tunnel. Only `0.0.0.0/0` and `::/0` are left out,
+  though. Anything else is routed as it is allowed, `0.0.0.0/1` and
+  `128.0.0.0/1` included, and so is a network more specific than one the host
+  itself is in. A caller that takes allowed IPs from users has to check them.
+
+The kernel drops the routes of an interface that goes down, and they do not come
+back with it. Every sync puts back what is missing, and a sync follows every
+change to the peers that can affect a route. To repair them without waiting for
+such a change, call `SyncRoutes` from time to time:
+
+```go
+if routes, ok := wg.(interface{ SyncRoutes() error }); ok {
+    err = routes.SyncRoutes()
+}
+```
 
 Linux only - elsewhere the option does nothing.
 
@@ -56,9 +132,12 @@ Linux only - elsewhere the option does nothing.
 
 The private key of an interface is secret and the library treats it that way:
 
-- `ConfigFile.String()` renders everything but the private key, so a
-  configuration can be logged or printed with `%v` without leaking it.
+- A configuration can be logged or printed without leaking it: `ConfigFile` and
+  `IfaceConfig` leave the private key out with every `fmt` verb and in JSON.
+  The key is in the `PrivateKey` field and nowhere else.
+- Errors about a configuration file do not quote anything that looks like a key.
 - `ReadConfig` warns when the file it reads may be read by anyone but its owner.
+  Windows has no such permission bits, so nothing is said there.
 - A pre-shared key that cannot be parsed is an error, never a log line - and
   never silently dropped, which used to leave the peer without the key the
   caller asked for.
