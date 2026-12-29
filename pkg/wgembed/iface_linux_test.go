@@ -296,3 +296,63 @@ func TestCloseAfterTheInterfaceWasRemoved(t *testing.T) {
 		}
 	})
 }
+
+// Below 1280 the kernel switches IPv6 off on a link. An interface with an
+// IPv6 address and such an MTU came up without the address, and LoadConfig
+// said nothing.
+func TestLoadConfigRefusesAnMTUTooSmallForIPv6(t *testing.T) {
+	forEachImplementation(t, func(t *testing.T, allowKernel bool) {
+		load := func(mtu int, addresses ...string) (string, error) {
+			t.Helper()
+			wg, name := newTestInterface(t, Options{AllowKernelModule: allowKernel})
+			port := 51820 + int(time.Now().UnixNano()%1000)
+			err := wg.LoadConfig(&ConfigFile{Interface: IfaceConfig{
+				PrivateKey: testKey(t).String(),
+				ListenPort: &port,
+				MTU:        &mtu,
+				Address:    addresses,
+			}})
+			return name, err
+		}
+		addressCount := func(name string, family int) int {
+			t.Helper()
+			link, err := netlink.LinkByName(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			addresses, err := netlink.AddrList(link, family)
+			if err != nil {
+				t.Fatal(err)
+			}
+			count := 0
+			for _, address := range addresses {
+				if !address.IP.IsLinkLocalUnicast() {
+					count++
+				}
+			}
+			return count
+		}
+
+		name, err := load(1279, "10.123.0.1/24", "fd00:123::1/64")
+		if err == nil {
+			t.Errorf("an MTU of 1279 with an IPv6 address was accepted; the interface has %d IPv6 addresses",
+				addressCount(name, netlink.FAMILY_V6))
+		} else if !strings.Contains(err.Error(), "1279") || !strings.Contains(err.Error(), "fd00:123::1/64") {
+			t.Errorf("the error names neither the MTU nor the address: %v", err)
+		} else if addressCount(name, netlink.FAMILY_V4) != 0 {
+			t.Error("the interface was configured in part before the MTU was refused")
+		}
+
+		name, err = load(1280, "10.123.0.1/24", "fd00:123::1/64")
+		if err != nil {
+			t.Fatalf("an MTU of 1280 with an IPv6 address: %v", err)
+		}
+		if got := addressCount(name, netlink.FAMILY_V6); got != 1 {
+			t.Errorf("%d IPv6 addresses with an MTU of 1280, want 1", got)
+		}
+
+		if _, err = load(1200, "10.123.0.1/24"); err != nil {
+			t.Errorf("an MTU of 1200 without an IPv6 address: %v", err)
+		}
+	})
+}

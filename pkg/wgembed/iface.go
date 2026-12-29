@@ -3,6 +3,7 @@ package wgembed
 import (
 	"errors"
 	"fmt"
+	"net"
 	"sync"
 
 	"golang.zx2c4.com/wireguard/wgctrl"
@@ -102,6 +103,10 @@ func (wg *commonInterface) LoadConfig(config *ConfigFile) error {
 		return fmt.Errorf("invalid wireguard config: %w", err)
 	}
 
+	if err := checkMTU(config); err != nil {
+		return err
+	}
+
 	wg.config = config
 
 	if err := wg.configure(func(next *wgtypes.Config) error {
@@ -130,6 +135,30 @@ func (wg *commonInterface) LoadConfig(config *ConfigFile) error {
 		return fmt.Errorf("failed to set up the routes of the peers: %w", err)
 	}
 
+	return nil
+}
+
+// minIPv6MTU is the smallest MTU IPv6 works with (RFC 8200).
+const minIPv6MTU = 1280
+
+// checkMTU refuses an MTU that IPv6 cannot work with for an interface that
+// has an IPv6 address. The kernel does not refuse it: it takes the MTU and
+// drops the IPv6 addresses again, and the interface comes up without them.
+func checkMTU(config *ConfigFile) error {
+	if config.Interface.MTU == nil || *config.Interface.MTU >= minIPv6MTU {
+		return nil
+	}
+	for _, address := range config.Interface.Address {
+		ip, _, err := net.ParseCIDR(address)
+		if err != nil {
+			// reported where the address is set
+			continue
+		}
+		if ip.To4() == nil {
+			return fmt.Errorf("an mtu of %d is too small for the IPv6 address %s: IPv6 needs at least %d",
+				*config.Interface.MTU, address, minIPv6MTU)
+		}
+	}
 	return nil
 }
 
