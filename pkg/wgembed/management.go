@@ -41,16 +41,11 @@ func (wg *commonInterface) AddPeer(publicKey string, presharedKey string, addres
 
 	parsedAddresses := make([]net.IPNet, 0, len(addressCIDR))
 	for _, addr := range addressCIDR {
-		_, allowedIPs, err := net.ParseCIDR(addr)
+		allowedIPs, err := parseAllowedIP(addr)
 		if err != nil {
-			return fmt.Errorf("bad CIDR value for AllowedIPs %q: %w", addr, err)
+			return fmt.Errorf("bad CIDR value for AllowedIPs %q of peer %s: %w", addr, publicKey, err)
 		}
-		// Wrapping a nil error used to make this return nil - the address was
-		// then dropped and the caller was told the peer had been added with it.
-		if allowedIPs == nil {
-			return fmt.Errorf("bad CIDR value for AllowedIPs %q", addr)
-		}
-		parsedAddresses = append(parsedAddresses, *allowedIPs)
+		parsedAddresses = append(parsedAddresses, allowedIPs)
 	}
 
 	if err := wg.configure(func(config *wgtypes.Config) error {
@@ -65,7 +60,7 @@ func (wg *commonInterface) AddPeer(publicKey string, presharedKey string, addres
 		}
 		return nil
 	}); err != nil {
-		return err
+		return fmt.Errorf("failed to set peer %s: %w", publicKey, err)
 	}
 
 	// The peer may be allowed to use a network that is not the interface's
@@ -96,7 +91,7 @@ func (wg *commonInterface) RemovePeer(publicKey string) error {
 		}
 		return nil
 	}); err != nil {
-		return err
+		return fmt.Errorf("failed to remove peer %s: %w", publicKey, err)
 	}
 
 	// Whatever was routed here for this peer alone goes with it.

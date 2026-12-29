@@ -2,6 +2,7 @@ package wgembed
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -76,5 +77,38 @@ func TestReadConfig(t *testing.T) {
 				t.Error("ReadConfig() result does not match wanted config")
 			}
 		})
+	}
+}
+
+// What a configuration says about a peer's networks must mean the same as
+// what AddPeer makes of it, and an error has to say which peer it is about.
+func TestConfigAllowedIPs(t *testing.T) {
+	peer := testKey(t).PublicKey().String()
+	config := &ConfigFile{
+		Interface: IfaceConfig{PrivateKey: testKey(t).String()},
+		Peers:     []PeerConfig{{PublicKey: peer, AllowedIPs: []string{"::ffff:10.44.0.2/128", "fd48:4c4:7aa9::2/128"}}},
+	}
+	wgconfig, err := config.Config()
+	if err != nil {
+		t.Fatalf("Config: %v", err)
+	}
+	got := []string{}
+	for _, allowed := range wgconfig.Peers[0].AllowedIPs {
+		got = append(got, allowed.String())
+	}
+	if want := []string{"10.44.0.2/32", "fd48:4c4:7aa9::2/128"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("allowed IPs = %v, want %v", got, want)
+	}
+
+	bad := &ConfigFile{
+		Interface: IfaceConfig{PrivateKey: testKey(t).String()},
+		Peers:     []PeerConfig{{PublicKey: peer, AllowedIPs: []string{"10.44.0.2"}}},
+	}
+	_, err = bad.Config()
+	if err == nil {
+		t.Fatal("an allowed IP without a mask was accepted")
+	}
+	if !strings.Contains(err.Error(), peer) || !strings.Contains(err.Error(), "10.44.0.2") {
+		t.Errorf("the error names neither the peer nor the value: %v", err)
 	}
 }

@@ -104,11 +104,11 @@ func (c *ConfigFile) load() error {
 
 		allowedIPs := make([]net.IPNet, 0, len(peer.AllowedIPs))
 		for _, ip := range peer.AllowedIPs {
-			_, ipnet, err := net.ParseCIDR(ip)
+			ipnet, err := parseAllowedIP(ip)
 			if err != nil {
-				return fmt.Errorf("bad allowed ip: %s: %w", ip, err)
+				return fmt.Errorf("bad allowed ip %q of peer %s: %w", ip, peer.PublicKey, err)
 			}
-			allowedIPs = append(allowedIPs, *ipnet)
+			allowedIPs = append(allowedIPs, ipnet)
 		}
 
 		var endpoint *net.UDPAddr

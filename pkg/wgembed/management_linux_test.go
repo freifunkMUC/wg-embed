@@ -4,6 +4,9 @@ package wgembed
 
 import (
 	"fmt"
+	"reflect"
+	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -83,6 +86,60 @@ func TestAddPeerWithoutPresharedKeyRemovesIt(t *testing.T) {
 		}
 		if got := onlyPeer(t, wg).PresharedKey; got != (wgtypes.Key{}) {
 			t.Error("the peer still has the pre-shared key it was set without")
+		}
+	})
+}
+
+func allowedIPs(peer wgtypes.Peer) []string {
+	networks := make([]string, 0, len(peer.AllowedIPs))
+	for _, allowed := range peer.AllowedIPs {
+		networks = append(networks, allowed.String())
+	}
+	sort.Strings(networks)
+	return networks
+}
+
+// The kernel refused an IPv4-mapped network after it had already replaced
+// the peer's addresses with the ones before it in the list, and wireguard-go
+// took it as IPv4. Both get the IPv4 network now.
+func TestAddPeerTakesIPv4MappedNetworksAsIPv4(t *testing.T) {
+	forEachImplementation(t, func(t *testing.T, allowKernel bool) {
+		wg, _ := newTestInterface(t, Options{AllowKernelModule: allowKernel})
+		loadTestConfig(t, wg, "10.123.0.1/24")
+
+		peer := testKey(t).PublicKey().String()
+		if err := wg.AddPeer(peer, "", []string{"fd00:123::2/128", "::ffff:10.123.0.2/128", "::ffff:192.168.77.9/120"}); err != nil {
+			t.Fatalf("AddPeer: %v", err)
+		}
+		want := []string{"10.123.0.2/32", "192.168.77.0/24", "fd00:123::2/128"}
+		if got := allowedIPs(onlyPeer(t, wg)); !reflect.DeepEqual(got, want) {
+			t.Errorf("allowed IPs = %v, want %v", got, want)
+		}
+	})
+}
+
+// An error from the interface used to come back bare - "invalid argument" -
+// with nothing to tell which of many peers it was about.
+func TestPeerErrorsNameThePeer(t *testing.T) {
+	forEachImplementation(t, func(t *testing.T, allowKernel bool) {
+		wg, _ := newTestInterface(t, Options{AllowKernelModule: allowKernel})
+		loadTestConfig(t, wg, "10.123.0.1/24")
+		if err := wg.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+
+		peer := testKey(t).PublicKey().String()
+		err := wg.AddPeer(peer, "", []string{"10.123.0.2/32"})
+		if err == nil || !strings.Contains(err.Error(), peer) {
+			t.Errorf("AddPeer on a closed interface: %v", err)
+		}
+		err = wg.RemovePeer(peer)
+		if err == nil || !strings.Contains(err.Error(), peer) {
+			t.Errorf("RemovePeer on a closed interface: %v", err)
+		}
+		err = wg.AddPeer(peer, "", []string{"10.123.0.2"})
+		if err == nil || !strings.Contains(err.Error(), peer) {
+			t.Errorf("AddPeer with a bad address: %v", err)
 		}
 	})
 }

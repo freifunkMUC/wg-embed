@@ -105,3 +105,26 @@ func prefixOf(ipnet net.IPNet) (netip.Prefix, bool) {
 	}
 	return prefix.Masked(), true
 }
+
+// parseAllowedIP reads one allowed IP of a peer. An IPv4 network written as
+// an IPv4-mapped IPv6 one - ::ffff:10.0.0.2/128 - is IPv4, whichever
+// implementation receives it: the kernel refuses the mixed form net.ParseCIDR
+// hands back for it, with a peer left half configured, and wireguard-go
+// takes it as the IPv4 network it is.
+func parseAllowedIP(value string) (net.IPNet, error) {
+	_, ipnet, err := net.ParseCIDR(value)
+	if err != nil {
+		return net.IPNet{}, err
+	}
+	if ipnet == nil {
+		return net.IPNet{}, &net.ParseError{Type: "CIDR address", Text: value}
+	}
+	ones, bits := ipnet.Mask.Size()
+	// Masked with less than 96 bits the address is no longer a mapped one,
+	// so whatever arrives here has a prefix length inside the IPv4 part.
+	if ip4 := ipnet.IP.To4(); ip4 != nil && bits == 8*net.IPv6len && ones >= 96 {
+		mask := net.CIDRMask(ones-96, 8*net.IPv4len)
+		return net.IPNet{IP: ip4.Mask(mask), Mask: mask}, nil
+	}
+	return *ipnet, nil
+}
