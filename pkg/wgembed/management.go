@@ -149,13 +149,17 @@ func (wg *commonInterface) Ping() error {
 	return nil
 }
 
-// configure applies one change to the interface. It needs no lock of its own:
-// wgctrl passes the request to a netlink connection, and those are safe for
-// concurrent use, so two changes at once are two independent requests.
+// configure applies one change to the interface, one at a time. A change is
+// not always a single request: wgctrl sends a peer with more than 256 allowed
+// IPs to the kernel in several, and only the first of them replaces what the
+// peer had. Two changes to one peer at once could interleave there and leave
+// it with a mix of both lists, or with the tail of one after it was removed.
 func (wg *commonInterface) configure(cb func(*wgtypes.Config) error) error {
 	next := wgtypes.Config{}
 	if err := cb(&next); err != nil {
 		return fmt.Errorf("failed to get next wireguard config: %w", err)
 	}
+	wg.configMu.Lock()
+	defer wg.configMu.Unlock()
 	return wg.client.ConfigureDevice(wg.Name(), next)
 }

@@ -62,6 +62,9 @@ type commonInterface struct {
 	client *wgctrl.Client
 	config *ConfigFile
 
+	// configMu serializes the changes to the interface, see configure.
+	configMu sync.Mutex
+
 	// manageRoutes is Options.ManageRoutes; routes holds the networks this
 	// interface has a route for, so that only those are removed again. The
 	// interface is created fresh on every start - its routes go with it - so
@@ -97,7 +100,10 @@ func (wg *commonInterface) LoadConfig(config *ConfigFile) error {
 
 	wg.config = config
 
-	if err := wg.client.ConfigureDevice(wg.Name(), *c); err != nil {
+	if err := wg.configure(func(next *wgtypes.Config) error {
+		*next = *c
+		return nil
+	}); err != nil {
 		return fmt.Errorf("failed to configure wireguard: %w", err)
 	}
 

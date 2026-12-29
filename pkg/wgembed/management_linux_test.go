@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -140,6 +141,88 @@ func TestPeerErrorsNameThePeer(t *testing.T) {
 		err = wg.AddPeer(peer, "", []string{"10.123.0.2"})
 		if err == nil || !strings.Contains(err.Error(), peer) {
 			t.Errorf("AddPeer with a bad address: %v", err)
+		}
+	})
+}
+
+func manyNetworks(second int, count int) []string {
+	networks := make([]string, 0, count)
+	for i := 0; i < count; i++ {
+		networks = append(networks, fmt.Sprintf("10.%d.%d.%d/32", second, i/250, i%250+1))
+	}
+	return networks
+}
+
+// A peer with more than 256 allowed IPs reaches the kernel in several
+// requests. Two changes to it at once used to interleave: the peer ended up
+// with addresses from both, or came back after it had been removed, without
+// its pre-shared key.
+func TestConcurrentChangesToALargePeerDoNotMix(t *testing.T) {
+	forEachImplementation(t, func(t *testing.T, allowKernel bool) {
+		wg, _ := newTestInterface(t, Options{AllowKernelModule: allowKernel})
+		loadTestConfig(t, wg, "10.123.0.1/24")
+
+		peer := testKey(t).PublicKey().String()
+		psk := testKey(t)
+		const count = 1500
+		lists := [][]string{manyNetworks(100, count), manyNetworks(101, count)}
+
+		for round := 0; round < 15; round++ {
+			var group sync.WaitGroup
+			for _, list := range lists {
+				group.Add(1)
+				go func(list []string) {
+					defer group.Done()
+					if err := wg.AddPeer(peer, psk.String(), list); err != nil {
+						t.Errorf("AddPeer: %v", err)
+					}
+				}(list)
+			}
+			group.Wait()
+
+			got := onlyPeer(t, wg)
+			first, second := 0, 0
+			for _, allowed := range got.AllowedIPs {
+				if allowed.IP.To4()[1] == 100 {
+					first++
+				} else {
+					second++
+				}
+			}
+			if (first != count || second != 0) && (first != 0 || second != count) {
+				t.Fatalf("round %d: the peer has %d addresses of one list and %d of the other", round, first, second)
+			}
+		}
+
+		for round := 0; round < 15; round++ {
+			var group sync.WaitGroup
+			group.Add(2)
+			go func() {
+				defer group.Done()
+				if err := wg.AddPeer(peer, psk.String(), lists[0]); err != nil {
+					t.Errorf("AddPeer: %v", err)
+				}
+			}()
+			go func() {
+				defer group.Done()
+				time.Sleep(time.Duration(round*50) * time.Microsecond)
+				if err := wg.RemovePeer(peer); err != nil {
+					t.Errorf("RemovePeer: %v", err)
+				}
+			}()
+			group.Wait()
+
+			peers, err := wg.ListPeers()
+			if err != nil {
+				t.Fatalf("ListPeers: %v", err)
+			}
+			if len(peers) == 0 {
+				continue
+			}
+			if len(peers[0].AllowedIPs) != count || peers[0].PresharedKey != psk {
+				t.Fatalf("round %d: a removed peer is back with %d of %d addresses, pre-shared key set: %v",
+					round, len(peers[0].AllowedIPs), count, peers[0].PresharedKey == psk)
+			}
 		}
 	})
 }
