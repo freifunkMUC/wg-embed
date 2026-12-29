@@ -1,6 +1,7 @@
 package wgembed
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -246,8 +247,11 @@ func (c *ConfigFile) Config() (*wgtypes.Config, error) {
 // private key left out: this is what ends up in a log line or a %v, and the
 // key has no business being there. It used to write into a nil *ini.File,
 // which panicked before it could get that far.
-func (c *ConfigFile) String() string {
-	redacted := *c
+//
+// The receiver is a value so that this also covers a ConfigFile that is not
+// printed through a pointer.
+func (c ConfigFile) String() string {
+	redacted := c
 	if redacted.Interface.PrivateKey != "" {
 		redacted.Interface.PrivateKey = redactedValue
 	}
@@ -262,4 +266,33 @@ func (c *ConfigFile) String() string {
 		return fmt.Sprintf("<wireguard config that cannot be rendered: %v>", err)
 	}
 	return out.String()
+}
+
+// GoString is what %#v prints: the fields, with the private key left out.
+func (c ConfigFile) GoString() string {
+	type fields ConfigFile
+	return fmt.Sprintf("%#v", fields(c))
+}
+
+// Format prints an interface configuration with every verb the way fmt
+// would, with the private key left out. Without it, printing the Interface
+// field of a ConfigFile - or any struct that holds one - printed the key.
+func (c IfaceConfig) Format(state fmt.State, verb rune) {
+	type fields IfaceConfig
+	_, _ = fmt.Fprintf(state, fmt.FormatString(state, verb), fields(c.redacted()))
+}
+
+// MarshalJSON leaves the private key out as well: JSON is what ends up in
+// structured logs and in API answers. Whoever needs to store the key reads
+// the PrivateKey field.
+func (c IfaceConfig) MarshalJSON() ([]byte, error) {
+	type fields IfaceConfig
+	return json.Marshal(fields(c.redacted()))
+}
+
+func (c IfaceConfig) redacted() IfaceConfig {
+	if c.PrivateKey != "" {
+		c.PrivateKey = redactedValue
+	}
+	return c
 }

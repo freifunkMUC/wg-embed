@@ -1,6 +1,8 @@
 package wgembed
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -81,6 +83,64 @@ func TestConfigFileStringRedactsThePrivateKey(t *testing.T) {
 	// and the config itself is untouched by rendering it
 	if config.Interface.PrivateKey != private.String() {
 		t.Error("String() changed the configuration it rendered")
+	}
+}
+
+// String() only covered a *ConfigFile printed with %v or %s. The value, its
+// Interface field, a struct holding either, %#v and JSON all printed the key.
+func TestNoFormatPrintsThePrivateKey(t *testing.T) {
+	private := testKey(t).String()
+	port := 51820
+	config := &ConfigFile{
+		Interface: IfaceConfig{PrivateKey: private, Address: []string{"10.44.0.1/24"}, ListenPort: &port},
+		Peers:     []PeerConfig{{PublicKey: testKey(t).PublicKey().String(), AllowedIPs: []string{"10.44.0.2/32"}}},
+	}
+	// what LoadConfig does to it
+	if _, err := config.Config(); err != nil {
+		t.Fatal(err)
+	}
+
+	asJSON := func(value any) string {
+		t.Helper()
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			t.Fatalf("json.Marshal: %v", err)
+		}
+		return string(encoded)
+	}
+	rendered := map[string]string{}
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q"} {
+		rendered[verb+" of the pointer"] = fmt.Sprintf(verb, config)
+		rendered[verb+" of the value"] = fmt.Sprintf(verb, *config)
+		rendered[verb+" of the interface part"] = fmt.Sprintf(verb, config.Interface)
+		rendered[verb+" of a pointer to the interface part"] = fmt.Sprintf(verb, &config.Interface)
+		rendered[verb+" of a struct with the pointer"] = fmt.Sprintf(verb, struct{ Config *ConfigFile }{config})
+		rendered[verb+" of a struct with the value"] = fmt.Sprintf(verb, struct{ Config ConfigFile }{*config})
+		rendered[verb+" of a slice of interface parts"] = fmt.Sprintf(verb, []IfaceConfig{config.Interface})
+	}
+	rendered["JSON of the pointer"] = asJSON(config)
+	rendered["JSON of the value"] = asJSON(*config)
+	rendered["JSON of the interface part"] = asJSON(config.Interface)
+	rendered["JSON of a map with the value"] = asJSON(map[string]any{"config": *config})
+
+	for name, text := range rendered {
+		if strings.Contains(text, private) {
+			t.Errorf("%s prints the private key", name)
+		}
+	}
+	// still useful
+	for _, name := range []string{"%v of the value", "%+v of the interface part", "%#v of the pointer", "JSON of the pointer"} {
+		// JSON escapes the angle brackets of the placeholder
+		if text := rendered[name]; !strings.Contains(text, "10.44.0.1/24") || !strings.Contains(text, strings.Trim(redactedValue, "<>")) {
+			t.Errorf("%s lost more than the key: %s", name, text)
+		}
+	}
+	if config.Interface.PrivateKey != private {
+		t.Error("formatting changed the configuration")
+	}
+	// a configuration without a key says nothing about one
+	if text := fmt.Sprintf("%+v", IfaceConfig{}); strings.Contains(text, redactedValue) {
+		t.Errorf("an empty configuration claims to hide a key: %s", text)
 	}
 }
 
