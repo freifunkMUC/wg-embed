@@ -90,3 +90,11 @@ func (wg *commonInterface) setIP(ip string) error {
 
 	return nil
 }
+
+// checkLink reports whether the network interface still exists.
+func (wg *commonInterface) checkLink() error {
+	if _, err := netlink.LinkByName(wg.Name()); err != nil {
+		return fmt.Errorf("failed to find wireguard interface %s: %w", wg.Name(), err)
+	}
+	return nil
+}

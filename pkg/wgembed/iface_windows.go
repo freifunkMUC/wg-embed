@@ -34,3 +34,7 @@ func (wg *commonInterface) Up() error {
 func (wg *commonInterface) setIP(ip string) error {
 	return fmt.Errorf("%w: windows", ErrUnsupportedPlatform)
 }
+
+func (wg *commonInterface) checkLink() error {
+	return fmt.Errorf("%w: windows", ErrUnsupportedPlatform)
+}

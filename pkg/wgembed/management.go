@@ -142,7 +142,14 @@ func (wg *commonInterface) Port() (int, error) {
 	return device.ListenPort, nil
 }
 
+// Ping reports whether the interface is there and answers. It changes
+// nothing.
 func (wg *commonInterface) Ping() error {
+	// wireguard-go keeps answering on its configuration socket after the
+	// network interface was removed from under it, so asking it is not enough.
+	if err := wg.checkLink(); err != nil {
+		return fmt.Errorf("failed to ping wireguard: %w", err)
+	}
 	if _, err := wg.ListPeers(); err != nil {
 		return fmt.Errorf("failed to ping wireguard: %w", err)
 	}

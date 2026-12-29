@@ -210,3 +210,30 @@ func TestLoadConfigListensOnTheConfiguredPort(t *testing.T) {
 		}
 	})
 }
+
+// An interface that was removed from outside is gone, whatever still answers
+// for it: wireguard-go's configuration socket does, so Ping used to stay fine
+// and a health check built on it never noticed.
+func TestPingNoticesARemovedInterface(t *testing.T) {
+	forEachImplementation(t, func(t *testing.T, allowKernel bool) {
+		wg, name := newTestInterface(t, Options{AllowKernelModule: allowKernel})
+		loadTestConfig(t, wg, "10.123.0.1/24")
+		if err := wg.Ping(); err != nil {
+			t.Fatalf("Ping of a healthy interface: %v", err)
+		}
+
+		link, err := netlink.LinkByName(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := netlink.LinkDel(link); err != nil {
+			t.Fatalf("removing the interface: %v", err)
+		}
+
+		if err := wg.Ping(); err == nil {
+			t.Error("Ping succeeds although the interface no longer exists")
+		}
+		// and closing what is left must still work
+		_ = wg.Close()
+	})
+}
