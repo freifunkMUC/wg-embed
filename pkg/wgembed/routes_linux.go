@@ -50,12 +50,25 @@ func (wg *commonInterface) syncRoutes() error {
 		wg.routes = map[string]bool{}
 	}
 
+	// What this interface has routes for right now. Our own record is not
+	// enough: the kernel drops every route of a link that goes down, and a
+	// route can be removed by hand.
+	present, err := linkRoutes(link)
+	if err != nil {
+		return err
+	}
+
 	keep := make(map[string]bool, len(wanted))
 	var firstErr error
 	for _, route := range wanted {
 		keep[route.String()] = true
-		if wg.routes[route.String()] {
+		if present[route.String()] {
+			// ours and still there, or somebody else's on this interface
 			continue
+		}
+		if wg.routes[route.String()] {
+			logrus.Warnf("the route for %s to %s is gone, adding it again", route, wg.Name())
+			delete(wg.routes, route.String())
 		}
 		added, err := addRoute(link, route)
 		if err != nil {
@@ -105,6 +118,35 @@ func (wg *commonInterface) syncRoutes() error {
 	}
 
 	return firstErr
+}
+
+// linkRoutes returns the networks the main table routes to the link.
+func linkRoutes(link netlink.Link) (map[string]bool, error) {
+	handle, err := netlink.NewHandle(unix.NETLINK_ROUTE)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open netlink: %w", err)
+	}
+	defer handle.Close()
+	// With strict checking the kernel hands back the routes of this link
+	// only; without it, it sends the whole table to be filtered here, which
+	// on a router with a full table is a lot to read on every sync. A kernel
+	// that does not know the option still answers, just not as cheaply.
+	_ = handle.SetStrictCheck(true)
+
+	routes, err := handle.RouteList(link, netlink.FAMILY_ALL)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the routes of the wireguard interface: %w", err)
+	}
+	networks := make(map[string]bool, len(routes))
+	for _, route := range routes {
+		if route.Dst == nil {
+			continue
+		}
+		if prefix, ok := prefixOf(*route.Dst); ok {
+			networks[prefix.String()] = true
+		}
+	}
+	return networks, nil
 }
 
 // interfaceAddresses returns the prefixes the interface's own addresses cover.

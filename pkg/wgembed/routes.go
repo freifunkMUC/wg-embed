@@ -8,6 +8,21 @@ import (
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
+// SyncRoutes brings the routes in line with the peers once more, the way every
+// change to the peers does. It puts back the routes the kernel dropped - it
+// drops all of them when the interface goes down - and those removed by hand,
+// so a caller that wants them repaired without waiting for the next peer
+// change calls it from time to time. It does nothing without ManageRoutes.
+//
+// It is not part of WireGuardInterface; reach it with a type assertion:
+//
+//	if routes, ok := wg.(interface{ SyncRoutes() error }); ok {
+//		err = routes.SyncRoutes()
+//	}
+func (wg *commonInterface) SyncRoutes() error {
+	return wg.syncRoutes()
+}
+
 // peerNetworks returns the networks the peers are allowed to use, as prefixes.
 // What the interface reports is authoritative: it is what the kernel will
 // actually accept from the peers, whoever configured it.

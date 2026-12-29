@@ -346,3 +346,104 @@ func TestManageRoutesSaysWhenANetworkIsRoutedElsewhere(t *testing.T) {
 		}
 	})
 }
+
+// The kernel drops every route of an interface that goes down, and they do
+// not come back with it. The next sync has to notice: it used to trust its
+// own record and leave the networks behind the peers unreachable.
+func TestManageRoutesPutsBackWhatTheKernelDropped(t *testing.T) {
+	forEachImplementation(t, func(t *testing.T, allowKernel bool) {
+		wg, name := newTestInterface(t, Options{AllowKernelModule: allowKernel, ManageRoutes: true})
+		loadTestConfig(t, wg, "10.123.0.1/24", "fd00:123::1/64")
+
+		peer := testKey(t).PublicKey().String()
+		networks := []string{"192.168.77.0/24", "fd77::/64"}
+		if err := wg.AddPeer(peer, "", networks); err != nil {
+			t.Fatalf("AddPeer: %v", err)
+		}
+		link, err := netlink.LinkByName(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireRoutes := func(when string) {
+			t.Helper()
+			routed := routedNetworks(t, name)
+			for _, network := range networks {
+				if !routed[network] {
+					t.Errorf("%s: %s is not routed: %v", when, network, routed)
+				}
+			}
+		}
+		requireRoutes("after adding the peer")
+
+		downAndUp := func() {
+			t.Helper()
+			if err := netlink.LinkSetDown(link); err != nil {
+				t.Fatal(err)
+			}
+			if err := netlink.LinkSetUp(link); err != nil {
+				t.Fatal(err)
+			}
+			if routed := routedNetworks(t, name); routed[networks[0]] {
+				t.Skipf("this kernel keeps the routes of a link that goes down: %v", routed)
+			}
+		}
+
+		// a change to another peer is a sync
+		downAndUp()
+		if err := wg.AddPeer(testKey(t).PublicKey().String(), "", []string{"10.123.0.3/32"}); err != nil {
+			t.Fatalf("AddPeer: %v", err)
+		}
+		requireRoutes("after down, up and a peer change")
+
+		// and so is asking for one
+		downAndUp()
+		routes, ok := wg.(interface{ SyncRoutes() error })
+		if !ok {
+			t.Fatal("the interface has no SyncRoutes")
+		}
+		if err := routes.SyncRoutes(); err != nil {
+			t.Fatalf("SyncRoutes: %v", err)
+		}
+		requireRoutes("after down, up and SyncRoutes")
+
+		// a single route removed by hand
+		_, dst, _ := net.ParseCIDR(networks[0])
+		if err := netlink.RouteDel(&netlink.Route{LinkIndex: link.Attrs().Index, Dst: dst, Scope: netlink.SCOPE_LINK}); err != nil {
+			t.Fatalf("removing the route by hand: %v", err)
+		}
+		if err := routes.SyncRoutes(); err != nil {
+			t.Fatalf("SyncRoutes: %v", err)
+		}
+		requireRoutes("after removing a route by hand")
+
+		// the routes are still ours: they go with the peer
+		if err := wg.RemovePeer(peer); err != nil {
+			t.Fatalf("RemovePeer: %v", err)
+		}
+		routed := routedNetworks(t, name)
+		for _, network := range networks {
+			if routed[network] {
+				t.Errorf("%s is still routed after its peer was removed: %v", network, routed)
+			}
+		}
+	})
+}
+
+// The routes of the interface are read with a filter the kernel applies.
+func TestLinkRoutesListsOnlyTheLink(t *testing.T) {
+	requireNetAdmin(t)
+
+	other := otherInterface(t)
+	addTestRoute(t, other, "192.168.90.0/24")
+	link := otherInterface(t)
+	addTestRoute(t, link, "192.168.91.0/24")
+	addTestRoute(t, link, "fd91::/64")
+
+	routes, err := linkRoutes(link)
+	if err != nil {
+		t.Fatalf("linkRoutes: %v", err)
+	}
+	if !routes["192.168.91.0/24"] || !routes["fd91::/64"] || routes["192.168.90.0/24"] {
+		t.Errorf("linkRoutes = %v", routes)
+	}
+}
