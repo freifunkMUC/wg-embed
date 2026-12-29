@@ -57,7 +57,8 @@ func (wg *commonInterface) syncRoutes() error {
 		if wg.routes[route.String()] {
 			continue
 		}
-		if err := addRoute(link, route); err != nil {
+		added, err := addRoute(link, route)
+		if err != nil {
 			// Keep going: one network that cannot be routed must not stop the
 			// others, and the next sync tries again.
 			logrus.Error(fmt.Errorf("failed to route %s to %s: %w", route, wg.Name(), err))
@@ -66,8 +67,20 @@ func (wg *commonInterface) syncRoutes() error {
 			}
 			continue
 		}
+		if !added {
+			// Somebody else's route: not ours to remember, so not ours to
+			// remove either.
+			wg.reportExistingRoute(link, route)
+			continue
+		}
 		logrus.Infof("routing %s to %s", route, wg.Name())
 		wg.routes[route.String()] = true
+	}
+
+	for route := range wg.routesElsewhere {
+		if !keep[route] {
+			delete(wg.routesElsewhere, route)
+		}
 	}
 
 	for route := range wg.routes {
@@ -114,15 +127,59 @@ func interfaceAddresses(link netlink.Link) ([]netip.Prefix, error) {
 	return prefixes, nil
 }
 
-func addRoute(link netlink.Link, prefix netip.Prefix) error {
+// reportExistingRoute says where a network that could not be routed here goes
+// instead. On this interface it is what the peer needs, whoever set it up. On
+// another one the peer's network is not reachable through the tunnel, which
+// is worth a warning - once, not on every sync.
+func (wg *commonInterface) reportExistingRoute(link netlink.Link, prefix netip.Prefix) {
+	if wg.routesElsewhere[prefix.String()] {
+		return
+	}
+	other := routedElsewhere(link, prefix)
+	if other == "" {
+		logrus.Debugf("%s is already routed to %s", prefix, wg.Name())
+		return
+	}
+	if wg.routesElsewhere == nil {
+		wg.routesElsewhere = map[string]bool{}
+	}
+	wg.routesElsewhere[prefix.String()] = true
+	logrus.Warnf("%s is already routed to %s: not routing it to %s, the peer allowed to use it will not be reached there",
+		prefix, other, wg.Name())
+}
+
+// routedElsewhere returns the name of another interface that has a route for
+// exactly this network, or "" if there is none.
+func routedElsewhere(link netlink.Link, prefix netip.Prefix) string {
+	family := netlink.FAMILY_V6
+	if prefix.Addr().Is4() {
+		family = netlink.FAMILY_V4
+	}
+	routes, err := netlink.RouteListFiltered(family, &netlink.Route{Dst: route(link, prefix).Dst}, netlink.RT_FILTER_DST)
+	if err != nil {
+		return ""
+	}
+	for _, existing := range routes {
+		if existing.LinkIndex == link.Attrs().Index {
+			continue
+		}
+		if other, err := netlink.LinkByIndex(existing.LinkIndex); err == nil {
+			return other.Attrs().Name
+		}
+		return fmt.Sprintf("interface %d", existing.LinkIndex)
+	}
+	return ""
+}
+
+// addRoute reports whether it added the route. It did not when the network is
+// routed already - by a lifecycle command or by hand, on this interface or on
+// another one: that route stays as it is.
+func addRoute(link netlink.Link, prefix netip.Prefix) (bool, error) {
 	err := netlink.RouteAdd(route(link, prefix))
 	if errors.Is(err, unix.EEXIST) {
-		// Somebody else routes this network here already - a lifecycle command,
-		// most likely. Leave it to them, including removing it again.
-		logrus.Debugf("%s is already routed to %s", prefix, link.Attrs().Name)
-		return nil
+		return false, nil
 	}
-	return err
+	return err == nil, err
 }
 
 func delRoute(link netlink.Link, prefix netip.Prefix) error {

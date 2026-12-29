@@ -69,6 +69,9 @@ type commonInterface struct {
 	manageRoutes bool
 	routesMu     sync.Mutex
 	routes       map[string]bool
+	// routesElsewhere holds the networks another interface has a route for,
+	// so that this is said once and not on every sync.
+	routesElsewhere map[string]bool
 
 	closeOnce sync.Once
 	closeErr  error

@@ -3,12 +3,17 @@
 package wgembed
 
 import (
+	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/sirupsen/logrus"
+	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/vishvananda/netlink"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
@@ -212,4 +217,132 @@ func TestManageRoutesSurvivesConcurrentPeers(t *testing.T) {
 			t.Errorf("%s is not routed although its peer was added: %v", network, routed)
 		}
 	}
+}
+
+// addTestRoute routes a network to the link the way an operator or a
+// lifecycle command would.
+func addTestRoute(t *testing.T, link netlink.Link, network string) {
+	t.Helper()
+	_, dst, err := net.ParseCIDR(network)
+	if err != nil {
+		t.Fatal(err)
+	}
+	route := &netlink.Route{LinkIndex: link.Attrs().Index, Dst: dst}
+	if dst.IP.To4() != nil {
+		// what "ip route add ... dev ..." does for a route without a gateway
+		route.Scope = netlink.SCOPE_LINK
+	}
+	if err := netlink.RouteAdd(route); err != nil {
+		t.Fatalf("routing %s to %s: %v", network, link.Attrs().Name, err)
+	}
+}
+
+// otherInterface creates a second, unrelated interface that is up.
+func otherInterface(t *testing.T) netlink.Link {
+	t.Helper()
+	attrs := netlink.NewLinkAttrs()
+	attrs.Name = fmt.Sprintf("wgo%d", time.Now().UnixNano()%1_000_000_000)
+	dummy := &netlink.Dummy{LinkAttrs: attrs}
+	if err := netlink.LinkAdd(dummy); err != nil {
+		if errors.Is(err, syscall.EOPNOTSUPP) {
+			t.Skipf("the kernel has no dummy link support: %v", err)
+		}
+		t.Fatalf("creating the other interface: %v", err)
+	}
+	t.Cleanup(func() { _ = netlink.LinkDel(dummy) })
+	link, err := netlink.LinkByName(attrs.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := netlink.LinkSetUp(link); err != nil {
+		t.Fatal(err)
+	}
+	return link
+}
+
+// A route that was there before a peer wanted the network is somebody else's:
+// it must still be there when the peer is gone.
+func TestManageRoutesLeavesAnExistingRouteAlone(t *testing.T) {
+	forEachImplementation(t, func(t *testing.T, allowKernel bool) {
+		wg, name := newTestInterface(t, Options{AllowKernelModule: allowKernel, ManageRoutes: true})
+		loadTestConfig(t, wg, "10.123.0.1/24", "fd00:123::1/64")
+
+		link, err := netlink.LinkByName(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		addTestRoute(t, link, "192.168.77.0/24")
+		addTestRoute(t, link, "fd77::/64")
+
+		peer := testKey(t).PublicKey().String()
+		if err := wg.AddPeer(peer, "", []string{"192.168.77.0/24", "fd77::/64", "192.168.78.0/24"}); err != nil {
+			t.Fatalf("AddPeer: %v", err)
+		}
+		if err := wg.RemovePeer(peer); err != nil {
+			t.Fatalf("RemovePeer: %v", err)
+		}
+
+		routed := routedNetworks(t, name)
+		for _, network := range []string{"192.168.77.0/24", "fd77::/64"} {
+			if !routed[network] {
+				t.Errorf("%s was routed before the peer came and is gone with it: %v", network, routed)
+			}
+		}
+		if routed["192.168.78.0/24"] {
+			t.Errorf("the route that was added for the peer is still there: %v", routed)
+		}
+	})
+}
+
+// A network that another interface has a route for cannot be routed to this
+// one as well. Saying "routing ... to" was wrong then: nothing was.
+func TestManageRoutesSaysWhenANetworkIsRoutedElsewhere(t *testing.T) {
+	forEachImplementation(t, func(t *testing.T, allowKernel bool) {
+		other := otherInterface(t)
+		addTestRoute(t, other, "192.168.90.0/24")
+		addTestRoute(t, other, "fd90::/64")
+
+		wg, _ := newTestInterface(t, Options{AllowKernelModule: allowKernel, ManageRoutes: true})
+		loadTestConfig(t, wg, "10.123.0.1/24", "fd00:123::1/64")
+
+		hook := logrustest.NewGlobal()
+		defer hook.Reset()
+
+		peer := testKey(t).PublicKey().String()
+		networks := []string{"192.168.90.0/24", "fd90::/64"}
+		// twice: a second sync must not say it again
+		for i := 0; i < 2; i++ {
+			if err := wg.AddPeer(peer, "", networks); err != nil {
+				t.Fatalf("AddPeer: %v", err)
+			}
+		}
+
+		for _, network := range networks {
+			warnings := 0
+			for _, entry := range hook.AllEntries() {
+				if !strings.Contains(entry.Message, network) {
+					continue
+				}
+				if entry.Level == logrus.WarnLevel && strings.Contains(entry.Message, other.Attrs().Name) {
+					warnings++
+				}
+				if strings.HasPrefix(entry.Message, "routing ") {
+					t.Errorf("claims a route that does not exist: %q", entry.Message)
+				}
+			}
+			if warnings != 1 {
+				t.Errorf("%d warnings that %s is routed to %s, want 1", warnings, network, other.Attrs().Name)
+			}
+		}
+
+		if err := wg.RemovePeer(peer); err != nil {
+			t.Fatalf("RemovePeer: %v", err)
+		}
+		routed := routedNetworks(t, other.Attrs().Name)
+		for _, network := range networks {
+			if !routed[network] {
+				t.Errorf("the other interface lost its route for %s: %v", network, routed)
+			}
+		}
+	})
 }
