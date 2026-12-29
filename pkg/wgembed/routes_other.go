@@ -2,7 +2,11 @@
 
 package wgembed
 
-import "github.com/sirupsen/logrus"
+import (
+	"net"
+
+	"github.com/sirupsen/logrus"
+)
 
 // syncRoutes does nothing outside Linux: the routing table is set up with
 // netlink, and the platforms without it are development environments, where
@@ -12,4 +16,8 @@ func (wg *commonInterface) syncRoutes() error {
 		logrus.Debug("ManageRoutes is set, but routes are only managed on Linux")
 	}
 	return nil
+}
+
+func (wg *commonInterface) syncRoutesAfter(networks []net.IPNet) error {
+	return wg.syncRoutes()
 }

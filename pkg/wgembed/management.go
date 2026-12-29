@@ -8,17 +8,23 @@ import (
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
-// AddPeer adds a new peer to the interface.
+// AddPeer sets a peer: it adds the peer if the interface does not have it and
+// brings an existing one in line with the arguments. The allowed IPs are
+// replaced by addressCIDR as a whole, and so is the pre-shared key: an empty
+// presharedKey removes the key the peer has. Endpoint and keepalive of an
+// existing peer are left alone.
+//
 // The subnet sizes in addressCIDR should be /32 for IPv4 and /128 for IPv6,
 // as the whole subnet will be added to AllowedIPs for this device.
-// The presharedKey is optional and can be omitted with nil
 func (wg *commonInterface) AddPeer(publicKey string, presharedKey string, addressCIDR []string) error {
 	wgPublicKey, err := wgtypes.ParseKey(publicKey)
 	if err != nil {
 		return fmt.Errorf("bad public key %v: %w", publicKey, err)
 	}
 
-	var wgPresharedKey *wgtypes.Key
+	// The zero key is how WireGuard spells "no pre-shared key". Leaving the
+	// field unset instead would keep whatever key the peer has.
+	wgPresharedKey := &wgtypes.Key{}
 	if len(presharedKey) != 0 {
 		psk, err := wgtypes.ParseKey(presharedKey)
 		if err != nil {
@@ -35,16 +41,11 @@ func (wg *commonInterface) AddPeer(publicKey string, presharedKey string, addres
 
 	parsedAddresses := make([]net.IPNet, 0, len(addressCIDR))
 	for _, addr := range addressCIDR {
-		_, allowedIPs, err := net.ParseCIDR(addr)
+		allowedIPs, err := parseAllowedIP(addr)
 		if err != nil {
-			return fmt.Errorf("bad CIDR value for AllowedIPs %q: %w", addr, err)
+			return fmt.Errorf("bad CIDR value for AllowedIPs %q of peer %s: %w", addr, publicKey, err)
 		}
-		// Wrapping a nil error used to make this return nil - the address was
-		// then dropped and the caller was told the peer had been added with it.
-		if allowedIPs == nil {
-			return fmt.Errorf("bad CIDR value for AllowedIPs %q", addr)
-		}
-		parsedAddresses = append(parsedAddresses, *allowedIPs)
+		parsedAddresses = append(parsedAddresses, allowedIPs)
 	}
 
 	if err := wg.configure(func(config *wgtypes.Config) error {
@@ -59,14 +60,15 @@ func (wg *commonInterface) AddPeer(publicKey string, presharedKey string, addres
 		}
 		return nil
 	}); err != nil {
-		return err
+		return fmt.Errorf("failed to set peer %s: %w", publicKey, err)
 	}
 
 	// The peer may be allowed to use a network that is not the interface's
 	// own: without a route the kernel would never send anything there.
-	return wg.syncRoutes()
+	return wg.syncRoutesAfter(parsedAddresses)
 }
 
+// ListPeers returns the peers as the interface has them.
 func (wg *commonInterface) ListPeers() ([]wgtypes.Peer, error) {
 	device, err := wg.Device()
 	if err != nil {
@@ -75,6 +77,8 @@ func (wg *commonInterface) ListPeers() ([]wgtypes.Peer, error) {
 	return device.Peers, nil
 }
 
+// RemovePeer removes a peer. A peer the interface does not have is not an
+// error.
 func (wg *commonInterface) RemovePeer(publicKey string) error {
 	key, err := wgtypes.ParseKey(publicKey)
 	if err != nil {
@@ -90,13 +94,16 @@ func (wg *commonInterface) RemovePeer(publicKey string) error {
 		}
 		return nil
 	}); err != nil {
-		return err
+		return fmt.Errorf("failed to remove peer %s: %w", publicKey, err)
 	}
 
 	// Whatever was routed here for this peer alone goes with it.
-	return wg.syncRoutes()
+	return wg.syncRoutesAfter(nil)
 }
 
+// HasPeer reports whether the interface has a peer with this key. It also
+// says false, and logs the reason, when the interface cannot be read: use
+// Peer to tell the two apart.
 func (wg *commonInterface) HasPeer(publicKey string) bool {
 	peers, err := wg.ListPeers()
 	if err != nil {
@@ -111,6 +118,7 @@ func (wg *commonInterface) HasPeer(publicKey string) bool {
 	return false
 }
 
+// Peer returns the peer with this key as the interface has it.
 func (wg *commonInterface) Peer(publicKey string) (*wgtypes.Peer, error) {
 	peers, err := wg.ListPeers()
 	if err != nil {
@@ -133,6 +141,7 @@ func (wg *commonInterface) PublicKey() (string, error) {
 	return device.PublicKey.String(), nil
 }
 
+// Port returns the port the interface listens on.
 func (wg *commonInterface) Port() (int, error) {
 	device, err := wg.Device()
 	if err != nil {
@@ -141,20 +150,31 @@ func (wg *commonInterface) Port() (int, error) {
 	return device.ListenPort, nil
 }
 
+// Ping reports whether the interface is there and answers. It changes
+// nothing.
 func (wg *commonInterface) Ping() error {
+	// wireguard-go keeps answering on its configuration socket after the
+	// network interface was removed from under it, so asking it is not enough.
+	if err := wg.checkLink(); err != nil {
+		return fmt.Errorf("failed to ping wireguard: %w", err)
+	}
 	if _, err := wg.ListPeers(); err != nil {
 		return fmt.Errorf("failed to ping wireguard: %w", err)
 	}
 	return nil
 }
 
-// configure applies one change to the interface. It needs no lock of its own:
-// wgctrl passes the request to a netlink connection, and those are safe for
-// concurrent use, so two changes at once are two independent requests.
+// configure applies one change to the interface, one at a time. A change is
+// not always a single request: wgctrl sends a peer with more than 256 allowed
+// IPs to the kernel in several, and only the first of them replaces what the
+// peer had. Two changes to one peer at once could interleave there and leave
+// it with a mix of both lists, or with the tail of one after it was removed.
 func (wg *commonInterface) configure(cb func(*wgtypes.Config) error) error {
 	next := wgtypes.Config{}
 	if err := cb(&next); err != nil {
 		return fmt.Errorf("failed to get next wireguard config: %w", err)
 	}
+	wg.configMu.Lock()
+	defer wg.configMu.Unlock()
 	return wg.client.ConfigureDevice(wg.Name(), next)
 }

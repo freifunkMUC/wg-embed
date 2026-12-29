@@ -11,8 +11,14 @@ import (
 	"golang.zx2c4.com/wireguard/device"
 )
 
-// NewWithOpts creates a new network interface, needs to be enabled with WireGuardInterface.Up() afterwards.
-// opts.Name is require and must be set to a unique interface name
+// NewWithOpts creates a new network interface. It is down and has no address
+// until LoadConfig configured it. opts.InterfaceName is required and must not
+// be the name of an existing interface.
+//
+// With AllowKernelModule the kernel implementation is tried first. Whatever
+// makes it fail - no module, no permission - is logged at info level, and the
+// embedded Go implementation is used instead; if that fails too, the error
+// has both reasons.
 func NewWithOpts(opts Options) (WireGuardInterface, error) {
 	// Neither implementation can use a name that is taken: the kernel device
 	// fails with "file exists", and the userspace fallback then fails with a
@@ -49,7 +55,8 @@ func NewWithOpts(opts Options) (WireGuardInterface, error) {
 	return wg, nil
 }
 
-// Up activates an existing interface created with New() or NewWithOpts()
+// Up brings the interface up and sets its MTU. LoadConfig calls it; it needs
+// the configuration LoadConfig was given.
 func (wg *commonInterface) Up() error {
 	link, err := netlink.LinkByName(wg.Name())
 	if err != nil {
@@ -88,5 +95,13 @@ func (wg *commonInterface) setIP(ip string) error {
 		return fmt.Errorf("failed to set ip address of wireguard interface: %w", err)
 	}
 
+	return nil
+}
+
+// checkLink reports whether the network interface still exists.
+func (wg *commonInterface) checkLink() error {
+	if _, err := netlink.LinkByName(wg.Name()); err != nil {
+		return fmt.Errorf("failed to find wireguard interface %s: %w", wg.Name(), err)
+	}
 	return nil
 }

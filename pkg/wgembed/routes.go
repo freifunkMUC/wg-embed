@@ -8,6 +8,21 @@ import (
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
+// SyncRoutes brings the routes in line with the peers once more, the way every
+// change to the peers does. It puts back the routes the kernel dropped - it
+// drops all of them when the interface goes down - and those removed by hand,
+// so a caller that wants them repaired without waiting for the next peer
+// change calls it from time to time. It does nothing without ManageRoutes.
+//
+// It is not part of WireGuardInterface; reach it with a type assertion:
+//
+//	if routes, ok := wg.(interface{ SyncRoutes() error }); ok {
+//		err = routes.SyncRoutes()
+//	}
+func (wg *commonInterface) SyncRoutes() error {
+	return wg.syncRoutes()
+}
+
 // peerNetworks returns the networks the peers are allowed to use, as prefixes.
 // What the interface reports is authoritative: it is what the kernel will
 // actually accept from the peers, whoever configured it.
@@ -89,4 +104,27 @@ func prefixOf(ipnet net.IPNet) (netip.Prefix, bool) {
 		return netip.Prefix{}, false
 	}
 	return prefix.Masked(), true
+}
+
+// parseAllowedIP reads one allowed IP of a peer. An IPv4 network written as
+// an IPv4-mapped IPv6 one - ::ffff:10.0.0.2/128 - is IPv4, whichever
+// implementation receives it: the kernel refuses the mixed form net.ParseCIDR
+// hands back for it, with a peer left half configured, and wireguard-go
+// takes it as the IPv4 network it is.
+func parseAllowedIP(value string) (net.IPNet, error) {
+	_, ipnet, err := net.ParseCIDR(value)
+	if err != nil {
+		return net.IPNet{}, err
+	}
+	if ipnet == nil {
+		return net.IPNet{}, &net.ParseError{Type: "CIDR address", Text: value}
+	}
+	ones, bits := ipnet.Mask.Size()
+	// Masked with less than 96 bits the address is no longer a mapped one,
+	// so whatever arrives here has a prefix length inside the IPv4 part.
+	if ip4 := ipnet.IP.To4(); ip4 != nil && bits == 8*net.IPv6len && ones >= 96 {
+		mask := net.CIDRMask(ones-96, 8*net.IPv4len)
+		return net.IPNet{IP: ip4.Mask(mask), Mask: mask}, nil
+	}
+	return *ipnet, nil
 }

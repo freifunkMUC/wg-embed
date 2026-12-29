@@ -71,6 +71,9 @@ func newUserspaceInterface(opts Options) (WireGuardInterface, error) {
 	}
 	wg.client = client
 	wg.uapi = uapi
+	// Bringing the device up binds the listen port, and unlike the event
+	// that would do it later this returns the error.
+	wg.startDevice = wg.device.Up
 	// UAPIListen works on its own copy of the descriptor (net.FileListener),
 	// so ours has to be closed as well - but only in Close, after the
 	// listener. Closing it right here made wireguard-go's watcher on the socket

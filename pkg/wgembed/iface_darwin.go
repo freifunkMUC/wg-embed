@@ -20,3 +20,9 @@ func (wg *commonInterface) Up() error {
 func (wg *commonInterface) setIP(ip string) error {
 	return nil
 }
+
+// checkLink has nothing to look at here: the interface carries the name the
+// system gave it, not the one it was asked for.
+func (wg *commonInterface) checkLink() error {
+	return nil
+}

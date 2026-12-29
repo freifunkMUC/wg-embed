@@ -158,3 +158,38 @@ func TestPrefixOfRejectsWhatIsNotAPrefix(t *testing.T) {
 		t.Error("prefixOf accepted an empty network")
 	}
 }
+
+// An IPv4 network in its IPv4-mapped IPv6 spelling is that IPv4 network. It
+// used to reach the interface as an IPv4 address with a 128 bit mask.
+func TestParseAllowedIPUnmapsIPv4(t *testing.T) {
+	for value, want := range map[string]string{
+		"10.44.0.2/32":          "10.44.0.2/32",
+		"10.44.0.77/24":         "10.44.0.0/24",
+		"fd48:4c4:7aa9::2/128":  "fd48:4c4:7aa9::2/128",
+		"fd48:4c4:7aa9::2/64":   "fd48:4c4:7aa9::/64",
+		"::ffff:10.44.0.2/128":  "10.44.0.2/32",
+		"::ffff:10.44.0.77/120": "10.44.0.0/24",
+		"::ffff:a2c:2/128":      "10.44.0.2/32",
+		"::ffff:10.44.0.2/64":   "::/64",
+		"::/0":                  "::/0",
+		"0.0.0.0/0":             "0.0.0.0/0",
+	} {
+		got, err := parseAllowedIP(value)
+		if err != nil {
+			t.Errorf("parseAllowedIP(%q): %v", value, err)
+			continue
+		}
+		if got.String() != want {
+			t.Errorf("parseAllowedIP(%q) = %s, want %s", value, got.String(), want)
+		}
+		if ones, bits := got.Mask.Size(); len(got.IP)*8 != bits || ones > bits {
+			t.Errorf("parseAllowedIP(%q): a %d byte address with a /%d of %d bits", value, len(got.IP), ones, bits)
+		}
+	}
+
+	for _, value := range []string{"", "10.44.0.2", "10.44.0.2/33", "::ffff:10.44.0.2/129", "not-a-network/8"} {
+		if got, err := parseAllowedIP(value); err == nil {
+			t.Errorf("parseAllowedIP(%q) = %s, want an error", value, got.String())
+		}
+	}
+}
