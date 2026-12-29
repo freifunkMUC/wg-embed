@@ -4,7 +4,10 @@
 package wgembed
 
 import (
+	"errors"
 	"fmt"
+
+	"github.com/sirupsen/logrus"
 	"github.com/vishvananda/netlink"
 	"golang.zx2c4.com/wireguard/device"
 	"golang.zx2c4.com/wireguard/wgctrl"
@@ -12,6 +15,9 @@ import (
 
 type kernelInterface struct {
 	commonInterface
+	// linkIndex identifies the device this created. The name alone does not:
+	// once the device is removed from outside, anything can take it.
+	linkIndex int
 }
 
 type netlinkWireguard struct {
@@ -37,6 +43,7 @@ func newKernelInterface(opts Options) (WireGuardInterface, error) {
 	}
 
 	wg := &kernelInterface{
+		linkIndex: link.Attrs().Index,
 		commonInterface: commonInterface{
 			client:       client,
 			name:         opts.InterfaceName,
@@ -55,23 +62,37 @@ func (wg *kernelInterface) Close() error {
 }
 
 func (wg *kernelInterface) close() error {
+	// the client is closed whatever happens to the device
+	firstErr := wg.removeLink()
+	if err := wg.client.Close(); err != nil && firstErr == nil {
+		firstErr = err
+	}
+	return firstErr
+}
+
+// removeLink removes the device this created, and only that one. A device
+// that is gone already needs no removing, and one that carries the name but
+// is not ours - ours was removed and the name taken again - is left alone.
+func (wg *kernelInterface) removeLink() error {
 	link, err := netlink.LinkByName(wg.Name())
 	if err != nil {
+		var notFound netlink.LinkNotFoundError
+		if errors.As(err, &notFound) {
+			return nil
+		}
 		return err
 	}
-	var firstErr error
+	if link.Attrs().Index != wg.linkIndex || link.Type() != "wireguard" {
+		logrus.Warnf("not removing %s: it is not the interface this created any more", wg.Name())
+		return nil
+	}
 
-	err = netlink.LinkSetDown(link)
-	if err != nil {
+	var firstErr error
+	if err := netlink.LinkSetDown(link); err != nil {
 		firstErr = err
 		// Keep trying
 	}
-	err = netlink.LinkDel(link)
-	if err != nil && firstErr == nil {
-		firstErr = err
-	}
-	err = wg.client.Close()
-	if err != nil && firstErr == nil {
+	if err := netlink.LinkDel(link); err != nil && firstErr == nil {
 		firstErr = err
 	}
 	return firstErr

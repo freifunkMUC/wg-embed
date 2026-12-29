@@ -237,3 +237,62 @@ func TestPingNoticesARemovedInterface(t *testing.T) {
 		_ = wg.Close()
 	})
 }
+
+// Close removes the interface it created - not whatever carries the name by
+// then. The kernel implementation looked the name up and deleted what it
+// found.
+func TestCloseLeavesAnotherInterfaceOfTheSameNameAlone(t *testing.T) {
+	forEachImplementation(t, func(t *testing.T, allowKernel bool) {
+		wg, name := newTestInterface(t, Options{AllowKernelModule: allowKernel})
+		loadTestConfig(t, wg, "10.123.0.1/24")
+
+		link, err := netlink.LinkByName(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := netlink.LinkDel(link); err != nil {
+			t.Fatalf("removing the interface: %v", err)
+		}
+		// wireguard-go notices on its own time that its device is gone
+		time.Sleep(200 * time.Millisecond)
+
+		attrs := netlink.NewLinkAttrs()
+		attrs.Name = name
+		if err := netlink.LinkAdd(&netlink.Dummy{LinkAttrs: attrs}); err != nil {
+			if errors.Is(err, syscall.EOPNOTSUPP) {
+				t.Skipf("the kernel has no dummy link support: %v", err)
+			}
+			t.Fatalf("creating another interface of the same name: %v", err)
+		}
+
+		if err := wg.Close(); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+		if _, err := netlink.LinkByName(name); err != nil {
+			t.Errorf("Close removed an interface it did not create: %v", err)
+		}
+	})
+}
+
+// Closing after the interface was removed from outside has nothing left to
+// remove, which is no reason to fail - or to keep the client open.
+func TestCloseAfterTheInterfaceWasRemoved(t *testing.T) {
+	forEachImplementation(t, func(t *testing.T, allowKernel bool) {
+		wg, name := newTestInterface(t, Options{AllowKernelModule: allowKernel})
+		loadTestConfig(t, wg, "10.123.0.1/24")
+
+		link, err := netlink.LinkByName(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := netlink.LinkDel(link); err != nil {
+			t.Fatalf("removing the interface: %v", err)
+		}
+		if err := wg.Close(); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+		if _, err := wg.ListPeers(); err == nil {
+			t.Error("the interface still answers after Close")
+		}
+	})
+}
