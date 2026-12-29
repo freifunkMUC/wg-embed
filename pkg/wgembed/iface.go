@@ -62,6 +62,10 @@ type commonInterface struct {
 	client *wgctrl.Client
 	config *ConfigFile
 
+	// startDevice is set by an implementation that has to start something
+	// of its own once the link is up, and can say why that failed.
+	startDevice func() error
+
 	// configMu serializes the changes to the interface, see configure.
 	configMu sync.Mutex
 
@@ -117,11 +121,40 @@ func (wg *commonInterface) LoadConfig(config *ConfigFile) error {
 		return fmt.Errorf("failed to bring interface up: %w", err)
 	}
 
+	if err := wg.checkListenPort(config); err != nil {
+		return err
+	}
+
 	// A config file may bring peers of its own along with it.
 	if err := wg.syncRoutes(); err != nil {
 		return fmt.Errorf("failed to set up the routes of the peers: %w", err)
 	}
 
+	return nil
+}
+
+// checkListenPort makes sure the interface listens where the configuration
+// says. The kernel refuses to bring up an interface whose port is taken.
+// wireguard-go binds on its own once it sees the link come up and only logs a
+// failure - and at the next event it comes up on a port of its choosing, so
+// the interface looked fine and no client could reach it.
+func (wg *commonInterface) checkListenPort(config *ConfigFile) error {
+	if wg.startDevice != nil {
+		if err := wg.startDevice(); err != nil {
+			return fmt.Errorf("failed to start the wireguard device: %w", err)
+		}
+	}
+	if config.Interface.ListenPort == nil || *config.Interface.ListenPort == 0 {
+		return nil
+	}
+	device, err := wg.Device()
+	if err != nil {
+		return fmt.Errorf("failed to read the listen port back: %w", err)
+	}
+	if device.ListenPort != *config.Interface.ListenPort {
+		return fmt.Errorf("the interface listens on port %d instead of the configured %d, which is probably in use",
+			device.ListenPort, *config.Interface.ListenPort)
+	}
 	return nil
 }
 

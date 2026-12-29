@@ -5,6 +5,7 @@ package wgembed
 import (
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"strings"
 	"syscall"
@@ -146,4 +147,66 @@ func TestNewWithOptsCreatesAndRemovesInterface(t *testing.T) {
 			_ = again.Close()
 		})
 	}
+}
+
+// A listen port that another socket holds must fail LoadConfig. With the
+// kernel module it always did. wireguard-go only logged it and then, now and
+// again, came up on a random port instead: the interface looked healthy and
+// no client could connect.
+func TestLoadConfigFailsWhenTheListenPortIsInUse(t *testing.T) {
+	forEachImplementation(t, func(t *testing.T, allowKernel bool) {
+		taken, err := net.ListenPacket("udp", ":0")
+		if err != nil {
+			t.Fatalf("taking a port: %v", err)
+		}
+		defer func() { _ = taken.Close() }()
+		port := taken.LocalAddr().(*net.UDPAddr).Port
+
+		wg, _ := newTestInterface(t, Options{AllowKernelModule: allowKernel})
+		err = wg.LoadConfig(&ConfigFile{Interface: IfaceConfig{
+			PrivateKey: testKey(t).String(),
+			ListenPort: &port,
+			Address:    []string{"10.123.0.1/24"},
+		}})
+		if err == nil {
+			t.Fatalf("LoadConfig succeeded although port %d is in use", port)
+		}
+		t.Logf("LoadConfig: %v", err)
+	})
+}
+
+// The port asked for is the port listened on, and without one both
+// implementations pick one.
+func TestLoadConfigListensOnTheConfiguredPort(t *testing.T) {
+	forEachImplementation(t, func(t *testing.T, allowKernel bool) {
+		free, err := net.ListenPacket("udp", ":0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		port := free.LocalAddr().(*net.UDPAddr).Port
+		_ = free.Close()
+
+		for _, listenPort := range []*int{&port, nil} {
+			wg, _ := newTestInterface(t, Options{AllowKernelModule: allowKernel})
+			if err := wg.LoadConfig(&ConfigFile{Interface: IfaceConfig{
+				PrivateKey: testKey(t).String(),
+				ListenPort: listenPort,
+				Address:    []string{"10.123.0.1/24"},
+			}}); err != nil {
+				t.Fatalf("LoadConfig: %v", err)
+			}
+			got, err := wg.(interface{ Port() (int, error) }).Port()
+			if err != nil {
+				t.Fatalf("Port: %v", err)
+			}
+			if listenPort != nil && got != port {
+				t.Errorf("listening on port %d, configured %d", got, port)
+			}
+			if listenPort == nil && got == 0 {
+				t.Error("no listen port was chosen")
+			}
+			_ = wg.Close()
+			time.Sleep(2 * time.Millisecond) // the next interface gets a name of its own
+		}
+	})
 }
